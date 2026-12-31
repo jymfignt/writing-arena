@@ -1,28 +1,47 @@
-import { normalizePath, Vault, TFile, FileManager } from "obsidian";
+import { normalizePath, getFrontMatterInfo, parseYaml, stringifyYaml, Vault, TFile, FileManager } from "obsidian";
 import type { Idea } from "../types";
 
-/** 极简 frontmatter 解析（仅用于读取展示；写入走 FileManager.processFrontMatter） */
-export function parseFrontmatter(content: string): Record<string, string> {
-  const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---/);
-  const out: Record<string, string> = {};
-  if (!match) return out;
-  for (const line of match[1].split(/\r?\n/)) {
-    const idx = line.indexOf(":");
-    if (idx > 0) {
-      const key = line.slice(0, idx).trim();
-      const value = line.slice(idx + 1).trim();
-      out[key] = value;
-    }
-  }
-  return out;
+/** Use Obsidian's YAML parser so quoted and multiline fields round-trip. */
+export function metadata(content: string): Record<string, unknown> {
+  const info = getFrontMatterInfo(content);
+  if (!info.exists) return {};
+  const data = parseYaml(info.frontmatter);
+  if (!data || typeof data !== "object" || Array.isArray(data)) return {};
+  return data;
 }
 
-/** 替换（或追加）Markdown 中某个二级标题区块的正文 */
-export function replaceSection(content: string, heading: string, body: string): string {
-  const re = new RegExp(`(## ${heading}[\\s\\S]*?)(?=\\n## |$)`);
-  const replacement = `## ${heading}\n\n${body.trim()}\n`;
-  if (re.test(content)) return content.replace(re, replacement);
-  return `${content.replace(/\s+$/, "")}\n\n${replacement}`;
+function noteWithMetadata(data: Record<string, unknown>, body: string): string {
+  return "---\n" + stringifyYaml(data).trimEnd() + "\n---\n" + body;
+}
+
+// Inspect full headings outside YAML and fenced code. Only replace known
+// template placeholders. A second generation must never erase a draft.
+export function addSection(content: string, heading: string, body: string): string {
+  const start = getFrontMatterInfo(content).contentStart;
+  const lines = content.slice(start).split(/\r?\n/);
+  let fence = "";
+  let found = -1;
+  let end = lines.length;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (fence) {
+      const close = line.match(/^ {0,3}(`{3,}|~{3,})\s*$/);
+      if (close?.[1].startsWith(fence)) fence = "";
+      continue;
+    }
+    const open = line.match(/^ {0,3}(`{3,}|~{3,})/);
+    if (open) { fence = open[1]; continue; }
+    if (found >= 0 && /^ {0,3}#{1,2}\s/.test(line)) { end = i; break; }
+    if (line.trimEnd() === "## " + heading) found = i;
+  }
+  if (fence) throw new Error("请先关闭笔记中未结束的代码块");
+  if (found < 0) return content + "\n\n## " + heading + "\n\n" + body.trim() + "\n";
+  let first = found + 1;
+  while (first < end && !lines[first].trim()) first++;
+  const placeholder = ["（待生成）", "（待写）", "（可调用命令「为当前论文笔记生成自测题」由 LLM 出题）"].includes(lines[first]);
+  if (placeholder) lines.splice(first, 1, body.trim());
+  else lines.splice(end, 0, "", body.trim(), "");
+  return content.slice(0, start) + lines.join(content.includes("\r\n") ? "\r\n" : "\n");
 }
 
 function sanitizeFileName(name: string): string {
@@ -55,18 +74,21 @@ export class IdeaStore {
     const ideas: Idea[] = [];
     for (const file of files) {
       const content = await this.vault.read(file);
-      const fm = parseFrontmatter(content);
+      let fm: Record<string, unknown>;
+      try { fm = metadata(content); } catch { continue; }
+      if (fm.type === "论文研读") continue;
+      const field = (key: string) => String(fm[key] ?? "");
       ideas.push({
         path: file.path,
-        title: fm.title ?? file.basename,
-        core: fm.core ?? "",
-        characters: fm.characters ?? "",
-        tone: fm.tone ?? "",
-        tag: fm.tag ?? "",
-        spare: fm.spare ?? "",
-        avoid: fm.avoid ?? "",
-        status: (fm.status as Idea["status"]) ?? "草稿",
-        created: fm.created ?? "",
+        title: field("title") || file.basename,
+        core: field("core"),
+        characters: field("characters"),
+        tone: field("tone"),
+        tag: field("tag"),
+        spare: field("spare"),
+        avoid: field("avoid"),
+        status: fm.status === "正文" || fm.status === "大纲" ? fm.status : "草稿",
+        created: field("created"),
       });
     }
     ideas.sort((a, b) => b.created.localeCompare(a.created));
@@ -89,42 +111,52 @@ export class IdeaStore {
     }
 
     const created = today();
-    await this.vault.create(path, this.renderBody({ ...input, created }));
-
-    const file = this.vault.getAbstractFileByPath(path);
-    if (file instanceof TFile) {
-      await this.fileManager.processFrontMatter(file, (fm) => {
-        Object.assign(fm, this.toFrontmatter(input, created));
-      });
-    }
+    await this.vault.create(path, noteWithMetadata(
+      this.toFrontmatter(input, created), this.renderBody({ ...input, created }),
+    ));
     return path;
   }
 
   /** 按路径更新已有脑洞的元数据与正文区块（不改 path） */
   async updateByPath(path: string, input: Omit<Idea, "path" | "created">): Promise<void> {
     const file = this.vault.getAbstractFileByPath(path);
-    if (!(file instanceof TFile)) return;
-
-    const existing = await this.vault.read(file);
-    const fm = parseFrontmatter(existing);
-    const created = fm.created || today();
-
-    await this.fileManager.processFrontMatter(file, (frontmatter) => {
-      Object.assign(frontmatter, this.toFrontmatter(input, created));
+    if (!(file instanceof TFile)) throw new Error("笔记已移动或删除，请刷新脑洞库");
+    await this.vault.process(file, (content) => {
+      const fm = metadata(content);
+      if (fm.type === "论文研读") throw new Error("无法将论文作为脑洞保存");
+      let body = content.slice(getFrontMatterInfo(content).contentStart);
+      const oldTitle = "# " + (fm.title ?? file.basename);
+      if (body.startsWith(oldTitle + "\n") || body.startsWith(oldTitle + "\r\n")) {
+        body = "# " + input.title + body.slice(oldTitle.length);
+      }
+      // Keep handwritten changes. Update only exact, unmodified template mirrors.
+      const fields = { core: "核心梗", characters: "出场人物", tone: "基调", spare: "碎片情节", avoid: "避雷" } as const;
+      const eol = body.includes("\r\n") ? "\r\n" : "\n";
+      const keys = Object.keys(fields) as (keyof typeof fields)[];
+      for (const key of keys) {
+        const heading = "## " + fields[key] + eol;
+        const previous = String(fm[key] || "（待补充）").replace(/\r?\n/g, eol);
+        const mirror = eol + heading + previous + eol + eol + "## ";
+        const at = body.indexOf(mirror);
+        if (at < 0 || !Object.prototype.hasOwnProperty.call(fm, key) || fm[key] === input[key]) continue;
+        const from = at + eol.length + heading.length;
+        body = body.slice(0, from) + (input[key] || "（待补充）").replace(/\r?\n/g, eol) +
+          body.slice(from + previous.length);
+      }
+      return noteWithMetadata({ ...fm, ...input, created: fm.created || today() }, body);
     });
-    await this.vault.process(file, () => this.renderBody({ ...input, created }));
   }
 
   async remove(path: string): Promise<void> {
     const file = this.vault.getAbstractFileByPath(path);
-    if (file instanceof TFile) await this.vault.delete(file);
+    if (file instanceof TFile) await this.fileManager.trashFile(file);
   }
 
   /** 把 AI 生成的结果写入指定区块（原子修改，不丢失光标与折叠状态） */
   async writeSection(path: string, heading: string, body: string): Promise<void> {
     const file = this.vault.getAbstractFileByPath(path);
-    if (!(file instanceof TFile)) return;
-    await this.vault.process(file, (content) => replaceSection(content, heading, body));
+    if (!(file instanceof TFile)) throw new Error("笔记已移动或删除");
+    await this.vault.process(file, (content) => addSection(content, heading, body));
   }
 
   private toFrontmatter(

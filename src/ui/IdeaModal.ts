@@ -15,9 +15,9 @@ export interface IdeaFormData {
 /** 新建 / 编辑脑洞的表单弹窗 */
 export class IdeaModal extends Modal {
   private data: Record<string, string>;
-  private onSubmit: (data: IdeaFormData) => void;
+  private onSubmit: (data: IdeaFormData) => Promise<void>;
 
-  constructor(app: App, existing: Idea | null, onSubmit: (data: IdeaFormData) => void) {
+  constructor(app: App, existing: Idea | null, onSubmit: (data: IdeaFormData) => Promise<void>) {
     super(app);
     this.onSubmit = onSubmit;
     this.data = existing
@@ -101,9 +101,8 @@ export class IdeaModal extends Modal {
     footer
       .createEl("button", { text: "取消", cls: "mod-ghost" })
       .addEventListener("click", () => this.close());
-    footer
-      .createEl("button", { text: "保存", cls: "mod-cta" })
-      .addEventListener("click", () => {
+    const save = footer.createEl("button", { text: "保存", cls: "mod-cta" });
+    save.addEventListener("click", async () => {
         if (!this.data.title.trim()) {
           new Notice("请先填写脑洞标题");
           return;
@@ -118,8 +117,14 @@ export class IdeaModal extends Modal {
           avoid: this.data.avoid,
           status: this.data.status as Idea["status"],
         };
-        this.onSubmit(form);
-        this.close();
+        save.disabled = true;
+        try {
+          await this.onSubmit(form);
+          this.close();
+        } catch (err) {
+          new Notice(err instanceof Error ? err.message : "保存失败，请重试");
+          save.disabled = false;
+        }
       });
   }
 

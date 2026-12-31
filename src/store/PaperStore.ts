@@ -1,5 +1,5 @@
 import { normalizePath, Vault, TFile } from "obsidian";
-import { replaceSection } from "./IdeaStore";
+import { addSection, metadata } from "./IdeaStore";
 
 /**
  * 论文研读热身模块。
@@ -18,7 +18,10 @@ export class PaperStore {
     const now = new Date();
     const pad = (n: number) => String(n).padStart(2, "0");
     const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}`;
-    const path = normalizePath(`${folder}/论文研读-${stamp}.md`);
+    const base = normalizePath(`${folder}/论文研读-${stamp}`);
+    let path = base + ".md";
+    let suffix = 2;
+    while (this.vault.getAbstractFileByPath(path)) path = base + "-" + suffix++ + ".md";
 
     const content = [
       "---",
@@ -54,8 +57,18 @@ export class PaperStore {
     return path;
   }
 
+  checkPaper(file: TFile, content: string): void {
+    if (file.extension !== "md" || !file.path.startsWith(normalizePath(this.folder) + "/")
+      || metadata(content).type !== "论文研读") {
+      throw new Error("请打开论文研读目录下标有 type: 论文研读 的笔记");
+    }
+  }
+
   /** 把 LLM 生成的自测题写入「自测问答」区块（原子修改） */
   async writeQuiz(file: TFile, quiz: string): Promise<void> {
-    await this.vault.process(file, (content) => replaceSection(content, "自测问答", quiz));
+    await this.vault.process(file, (content) => {
+      this.checkPaper(file, content);
+      return addSection(content, "自测问答", quiz);
+    });
   }
 }
