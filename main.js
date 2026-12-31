@@ -83,6 +83,21 @@ function addSection(content, heading, body) {
   else lines.splice(end, 0, "", body.trim(), "");
   return content.slice(0, start) + lines.join(content.includes("\r\n") ? "\r\n" : "\n");
 }
+function readCard(file, fm) {
+  const field = (key) => String(fm[key] ?? "");
+  return {
+    path: file.path,
+    title: field("title") || file.basename,
+    core: field("core"),
+    characters: field("characters"),
+    tone: field("tone"),
+    tag: field("tag"),
+    spare: field("spare"),
+    avoid: field("avoid"),
+    status: fm.status === "\u6B63\u6587" || fm.status === "\u5927\u7EB2" ? fm.status : "\u8349\u7A3F",
+    created: field("created")
+  };
+}
 function sanitizeFileName(name) {
   return name.replace(/[\\/:*?"<>|#[\]]/g, "").trim().slice(0, 50) || "\u672A\u547D\u540D\u8111\u6D1E";
 }
@@ -111,19 +126,7 @@ var IdeaStore = class {
         continue;
       }
       if (fm.type === "\u8BBA\u6587\u7814\u8BFB") continue;
-      const field = (key) => String(fm[key] ?? "");
-      ideas.push({
-        path: file.path,
-        title: field("title") || file.basename,
-        core: field("core"),
-        characters: field("characters"),
-        tone: field("tone"),
-        tag: field("tag"),
-        spare: field("spare"),
-        avoid: field("avoid"),
-        status: fm.status === "\u6B63\u6587" || fm.status === "\u5927\u7EB2" ? fm.status : "\u8349\u7A3F",
-        created: field("created")
-      });
+      ideas.push(readCard(file, fm));
     }
     ideas.sort((a, b) => b.created.localeCompare(a.created));
     return ideas;
@@ -149,12 +152,18 @@ var IdeaStore = class {
     return path;
   }
   /** 按路径更新已有脑洞的元数据与正文区块（不改 path） */
-  async updateByPath(path, input) {
-    const file = this.vault.getAbstractFileByPath(path);
+  async updateByPath(original, input) {
+    const file = this.vault.getAbstractFileByPath(original.path);
     if (!(file instanceof import_obsidian.TFile)) throw new Error("\u7B14\u8BB0\u5DF2\u79FB\u52A8\u6216\u5220\u9664\uFF0C\u8BF7\u5237\u65B0\u8111\u6D1E\u5E93");
     await this.vault.process(file, (content) => {
       const fm = metadata(content);
       if (fm.type === "\u8BBA\u6587\u7814\u8BFB") throw new Error("\u65E0\u6CD5\u5C06\u8BBA\u6587\u4F5C\u4E3A\u8111\u6D1E\u4FDD\u5B58");
+      const current = readCard(file, fm);
+      for (const key of Object.keys(input)) {
+        if (current[key] !== original[key]) {
+          throw new Error("\u7B14\u8BB0\u5C5E\u6027\u5DF2\u53D8\u5316\uFF0C\u672A\u8986\u76D6\u3002\u8BF7\u590D\u5236\u672A\u4FDD\u5B58\u7684\u4FEE\u6539\uFF0C\u5237\u65B0\u8111\u6D1E\u5E93\u540E\u91CD\u65B0\u7F16\u8F91\u3002");
+        }
+      }
       let body = content.slice((0, import_obsidian.getFrontMatterInfo)(content).contentStart);
       const oldTitle = "# " + (fm.title ?? file.basename);
       if (body.startsWith(oldTitle + "\n") || body.startsWith(oldTitle + "\r\n")) {
@@ -705,7 +714,7 @@ var WritingArenaPlugin = class extends import_obsidian5.Plugin {
   }
   openEditIdea(idea) {
     new IdeaModal(this.app, idea, async (data) => {
-      await this.ideaStore().updateByPath(idea.path, data);
+      await this.ideaStore().updateByPath(idea, data);
       new import_obsidian5.Notice("\u8111\u6D1E\u5DF2\u66F4\u65B0");
       await this.getIdeasView()?.refresh();
     }).open();

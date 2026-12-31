@@ -44,6 +44,22 @@ export function addSection(content: string, heading: string, body: string): stri
   return content.slice(0, start) + lines.join(content.includes("\r\n") ? "\r\n" : "\n");
 }
 
+function readCard(file: TFile, fm: Record<string, unknown>): Idea {
+  const field = (key: string) => String(fm[key] ?? "");
+  return {
+    path: file.path,
+    title: field("title") || file.basename,
+    core: field("core"),
+    characters: field("characters"),
+    tone: field("tone"),
+    tag: field("tag"),
+    spare: field("spare"),
+    avoid: field("avoid"),
+    status: fm.status === "正文" || fm.status === "大纲" ? fm.status : "草稿",
+    created: field("created"),
+  };
+}
+
 function sanitizeFileName(name: string): string {
   return name
     .replace(/[\\/:*?"<>|#[\]]/g, "")
@@ -77,19 +93,7 @@ export class IdeaStore {
       let fm: Record<string, unknown>;
       try { fm = metadata(content); } catch { continue; }
       if (fm.type === "论文研读") continue;
-      const field = (key: string) => String(fm[key] ?? "");
-      ideas.push({
-        path: file.path,
-        title: field("title") || file.basename,
-        core: field("core"),
-        characters: field("characters"),
-        tone: field("tone"),
-        tag: field("tag"),
-        spare: field("spare"),
-        avoid: field("avoid"),
-        status: fm.status === "正文" || fm.status === "大纲" ? fm.status : "草稿",
-        created: field("created"),
-      });
+      ideas.push(readCard(file, fm));
     }
     ideas.sort((a, b) => b.created.localeCompare(a.created));
     return ideas;
@@ -118,12 +122,19 @@ export class IdeaStore {
   }
 
   /** 按路径更新已有脑洞的元数据与正文区块（不改 path） */
-  async updateByPath(path: string, input: Omit<Idea, "path" | "created">): Promise<void> {
-    const file = this.vault.getAbstractFileByPath(path);
+  async updateByPath(original: Idea, input: Omit<Idea, "path" | "created">): Promise<void> {
+    const file = this.vault.getAbstractFileByPath(original.path);
     if (!(file instanceof TFile)) throw new Error("笔记已移动或删除，请刷新脑洞库");
     await this.vault.process(file, (content) => {
       const fm = metadata(content);
       if (fm.type === "论文研读") throw new Error("无法将论文作为脑洞保存");
+      // Check the latest values inside the atomic write, not when opening the form.
+      const current = readCard(file, fm);
+      for (const key of Object.keys(input) as (keyof typeof input)[]) {
+        if (current[key] !== original[key]) {
+          throw new Error("笔记属性已变化，未覆盖。请复制未保存的修改，刷新脑洞库后重新编辑。");
+        }
+      }
       let body = content.slice(getFrontMatterInfo(content).contentStart);
       const oldTitle = "# " + (fm.title ?? file.basename);
       if (body.startsWith(oldTitle + "\n") || body.startsWith(oldTitle + "\r\n")) {

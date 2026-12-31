@@ -8,7 +8,7 @@ const YAML = require("yaml");
 // No real vault, user settings or network access.
 function host() {
   const files = new Map(), commands = new Map(), requests = [], notices = [];
-  let active;
+  let active, modal;
   const vault = {
     getFolderByPath: () => ({}),
     async create(path, content) {
@@ -39,7 +39,7 @@ function host() {
     loadData() { return {}; }
   }
   const obsidian = {
-    TFile, Plugin, Modal: class {}, ItemView: class {}, PluginSettingTab: class {},
+    TFile, Plugin, Modal: class { open() { modal = this; } }, ItemView: class {}, PluginSettingTab: class {},
     Notice: class { constructor(message) { notices.push(message); } hide() {} },
     normalizePath: path => path, parseYaml: YAML.parse, stringifyYaml: YAML.stringify,
     getFrontMatterInfo(content) {
@@ -53,7 +53,7 @@ function host() {
     async fetch(url, opts) { requests.push(opts.body); throw new Error("offline"); }
   });
   const plugin = new bundle.exports.default();
-  return { plugin, vault, requests, notices, files, activate: f => { active = f; },
+  return { plugin, vault, modal: () => modal, requests, notices, files, activate: f => { active = f; },
     run: id => commands.get(id)() };
 }
 
@@ -73,14 +73,14 @@ test("editing a card retains custom properties, manual sections and draft text",
     .replace("## 基调\n（待补充）", "## 基调\n手写基调")
     .replace("（待写）", "手写正文\n## 附录\n补充");
   await store.writeSection(path, "大纲", "已有大纲");
-  await store.updateByPath(path, { ...idea, core: "新设定", title: "新标题", tone: "悬疑" });
+  await store.updateByPath(saved, { ...idea, core: "新设定", title: "新标题", tone: "悬疑" });
   for (const fragment of ["extra", "已有大纲", "# 新标题", "## 核心梗\n新设定", "手写基调", "手写正文\n## 附录\n补充"]) {
     assert.ok(file.content.includes(fragment), fragment);
   }
   assert.equal((await store.list())[0].created, saved.created);
   assert.notEqual(await store.save(idea), path);
   await store.remove(path);
-  await assert.rejects(store.updateByPath(path, idea), /移动或删除/);
+  await assert.rejects(store.updateByPath(saved, idea), /移动或删除/);
 });
 
 test("generation respects exact headings, code fences, and literal dollar signs", async () => {
@@ -125,4 +125,23 @@ test("paper commands allow rapid creation and preserve answers on offline fallba
   assert.equal(first.content, original);
   assert.match(second.content, /我的答案/);
   assert.equal(second.content.match(/基础概念/g).length, 2);
+});
+
+test("stale edit modal cannot overwrite newer properties and handwritten text", async () => {
+  const h = host();
+  await h.plugin.onload();
+  const store = h.plugin.ideaStore();
+  const path = await store.save(idea);
+  const [card] = await store.list();
+  h.plugin.openEditIdea(card);
+  const file = h.files.get(path);
+  file.content = file.content.replace("status: 草稿", "status: 正文") + "\n新增正文";
+  const newer = file.content;
+  assert.equal((await store.list())[0].status, "正文");
+  await assert.rejects(h.modal().onSubmit({ ...idea, title: "旧窗口" }), /刷新/);
+  assert.equal(file.content, newer);
+  h.plugin.openEditIdea((await store.list())[0]);
+  await h.modal().onSubmit({ ...idea, status: "正文", title: "重新编辑" });
+  assert.equal((await store.list())[0].title, "重新编辑");
+  assert.ok(file.content.includes("新增正文"));
 });

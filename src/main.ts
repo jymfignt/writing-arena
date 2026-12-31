@@ -109,7 +109,7 @@ export default class WritingArenaPlugin extends Plugin {
 
   openEditIdea(idea: Idea): void {
     new IdeaModal(this.app, idea, async (data: IdeaFormData) => {
-      await this.ideaStore().updateByPath(idea.path, data);
+      await this.ideaStore().updateByPath(idea, data);
       new Notice("脑洞已更新");
       await this.getIdeasView()?.refresh();
     }).open();
