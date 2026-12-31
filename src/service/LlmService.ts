@@ -3,7 +3,7 @@ import type { Idea } from "../types";
 
 /**
  * 兼容 OpenAI /chat/completions 协议的 LLM 服务。
- * 仅用于脑洞的思路发散、大纲与正文起头；论文研读模块不调用本服务。
+ * 仅用于脑洞的思路发散、大纲与正文起头；论文出题单独调用 quiz。
  */
 export class LlmService {
   constructor(private settings: WritingArenaSettings) {}
@@ -32,7 +32,8 @@ export class LlmService {
     if (!resp.ok) throw new Error(`LLM 请求失败：HTTP ${resp.status}`);
     const data = await resp.json();
     const content: string | undefined = data?.choices?.[0]?.message?.content;
-    return content?.trim() || "（模型未返回内容）";
+    if (typeof content !== "string" || !content.trim()) throw new Error("模型未返回内容");
+    return content.trim();
   }
 
   private ideaBrief(idea: Idea): string {

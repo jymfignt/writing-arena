@@ -109,7 +109,7 @@ export default class WritingArenaPlugin extends Plugin {
 
   openEditIdea(idea: Idea): void {
     new IdeaModal(this.app, idea, async (data: IdeaFormData) => {
-      await this.ideaStore().updateByPath(idea.path, data);
+      await this.ideaStore().updateByPath(idea, data);
       new Notice("脑洞已更新");
       await this.getIdeasView()?.refresh();
     }).open();
@@ -164,24 +164,28 @@ export default class WritingArenaPlugin extends Plugin {
       return;
     }
 
-    if (!this.settings.llmEnabled) {
-      await this.paperStore().writeQuiz(file, this.fallbackQuiz());
-      new Notice("未启用 LLM，已写入固定自测题（无标准答案）");
-      return;
-    }
-
+    const papers = this.paperStore();
     const busy = new Notice("正在生成自测题…");
     try {
+      if (file.extension !== "md" || !file.path.startsWith(normalizePath(this.settings.paperFolder) + "/")) {
+        throw new Error("请打开论文研读目录下的 Markdown 笔记");
+      }
       const content = await this.app.vault.read(file);
-      const quiz = await this.llm().quiz(content);
-      await this.paperStore().writeQuiz(file, quiz);
-      new Notice("自测题已写入笔记");
+      papers.checkPaper(file, content);
+      let quiz = this.fallbackQuiz();
+      let message = "未启用 LLM，已写入固定自测题（无标准答案）";
+      if (this.settings.llmEnabled) {
+        try {
+          quiz = await this.llm().quiz(content);
+          message = "自测题已写入笔记";
+        } catch {
+          message = "生成失败，已写入固定自测题（无标准答案）";
+        }
+      }
+      await papers.writeQuiz(file, quiz);
+      new Notice(message);
     } catch (err) {
-      // 请求失败时回退固定模板，保证离线也有题目可用
-      await this.paperStore().writeQuiz(file, this.fallbackQuiz());
-      new Notice(
-        `${err instanceof Error ? err.message : "LLM 生成失败"}，已回退固定自测题`,
-      );
+      new Notice(err instanceof Error ? err.message : "无法更新论文笔记");
     } finally {
       busy.hide();
     }
@@ -307,15 +311,16 @@ class WritingArenaSettingTab extends PluginSettingTab {
         }),
     );
 
-    new Setting(containerEl).setName("API Key").addText((text) =>
+    new Setting(containerEl).setName("API Key").setDesc("保存在本地插件 data.json 中，未加密，请勿分享该文件。").addText((text) => {
+      text.inputEl.type = "password";
       text
         .setPlaceholder("sk-...")
         .setValue(this.plugin.settings.llmApiKey)
         .onChange(async (v) => {
           this.plugin.settings.llmApiKey = v;
           await this.plugin.saveSettings();
-        }),
-    );
+        });
+    });
 
     new Setting(containerEl).setName("模型名").addText((text) =>
       text
